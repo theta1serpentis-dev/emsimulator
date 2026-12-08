@@ -98,6 +98,28 @@ private:
     Dipole dipole_;
 };
 
+// Records when a wave first reaches a node: the first time |E| there exceeds `threshold`.
+class ArrivalProbe {
+public:
+    ArrivalProbe(int i, int j, int k, double threshold) : node_{i, j, k}, threshold_(threshold) {}
+
+    void update(const Simulation& sim);   // call after each step
+    double arrival_time() const { return arrival_; }  // -1 until the wave has arrived
+    void rewind_to(double time) {         // after a step back: forget an arrival that is now in the future
+        if (arrival_ > time) arrival_ = -1.0;
+    }
+    void reset() { arrival_ = -1.0; }
+
+private:
+    int node_[3];
+    double threshold_;
+    double arrival_ = -1.0;
+};
+
+// Far-field |E_theta| at the equator, distance r, of the Hertzian dipole (one-cell current element,
+// normalized units): amplitude * omega / (4 pi r).
+double dipole_far_field(const Dipole& dipole, double r);
+
 // Step-back support. FDTD with PML cannot run backwards, so the history keeps a full State
 // every `interval` steps (at most `capacity` of them) and reaches an earlier step by loading
 // the last checkpoint before it and recomputing forward. The update is deterministic, so the
