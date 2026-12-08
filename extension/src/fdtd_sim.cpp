@@ -1,5 +1,7 @@
 #include "fdtd_sim.h"
 
+#include <algorithm>
+
 #include <godot_cpp/core/class_db.hpp>
 
 using namespace godot;
@@ -38,6 +40,7 @@ void FdtdSim::reset() {
     history_.clear();
     history_.record(*sim_);
     wall_probe_.reset();
+    rewind_target_ = -1;
 }
 
 void FdtdSim::step(int64_t count) {
@@ -49,9 +52,19 @@ void FdtdSim::step(int64_t count) {
 }
 
 bool FdtdSim::step_back() {
-    const bool ok = history_.step_back(*sim_);
-    wall_probe_.rewind_to(sim_->time());
-    return ok;
+    const int64_t target = (rewind_target_ >= 0 ? rewind_target_ : sim_->step_count()) - 1;
+    if (!history_.rewind_to(*sim_, target)) return false;
+    wall_probe_.rewind_to(target * sim_->dt());
+    rewind_target_ = target;
+    return true;
+}
+
+int64_t FdtdSim::advance_rewind(int64_t max_steps) {
+    if (rewind_target_ < 0) return 0;
+    const int64_t count = std::min<int64_t>(max_steps, rewind_target_ - sim_->step_count());
+    step(count);
+    if (sim_->step_count() >= rewind_target_) rewind_target_ = -1;
+    return count;
 }
 
 int64_t FdtdSim::get_oldest_step() const { return history_.oldest_step(); }
@@ -77,6 +90,8 @@ void FdtdSim::_bind_methods() {
     ClassDB::bind_method(D_METHOD("reset"), &FdtdSim::reset);
     ClassDB::bind_method(D_METHOD("step", "count"), &FdtdSim::step);
     ClassDB::bind_method(D_METHOD("step_back"), &FdtdSim::step_back);
+    ClassDB::bind_method(D_METHOD("advance_rewind", "max_steps"), &FdtdSim::advance_rewind);
+    ClassDB::bind_method(D_METHOD("is_rewinding"), &FdtdSim::is_rewinding);
     ClassDB::bind_method(D_METHOD("get_oldest_step"), &FdtdSim::get_oldest_step);
     ClassDB::bind_method(D_METHOD("get_wall_arrival_time"), &FdtdSim::get_wall_arrival_time);
     ClassDB::bind_method(D_METHOD("get_wall_distance_cells"), &FdtdSim::get_wall_distance_cells);

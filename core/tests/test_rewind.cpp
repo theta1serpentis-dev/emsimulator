@@ -22,10 +22,11 @@ TestResult rewind_determinism() {
 
     fdtd::History history(8, 4);  // keeps checkpoints at the last 4 multiples of 8
     history.record(sim);
-    fdtd::State at50;
+    fdtd::State at44, at50;
     for (int s = 0; s < 60; ++s) {
         sim.step();
         history.record(sim);
+        if (sim.step_count() == 44) at44 = sim.save_state();
         if (sim.step_count() == 50) at50 = sim.save_state();
     }
 
@@ -38,13 +39,26 @@ TestResult rewind_determinism() {
         identical = std::memcmp(f.data(), at50.fields[c].data(), f.size() * sizeof(float)) == 0;
     }
 
+    // Replay spread over frames, as the app does it: rewind to 45 (loads 40), replay 2 steps,
+    // then retarget to 44 mid-replay: no reload, replay continues from 42.
+    bool split = history.rewind_to(sim, 45) && sim.step_count() == 40;
+    sim.step();
+    sim.step();
+    split = split && history.rewind_to(sim, 44) && sim.step_count() == 42;
+    while (sim.step_count() < 44) sim.step();
+    for (int c = 0; c < 6 && split; ++c) {
+        const auto& f = sim.field(fdtd::Component(c));
+        split = std::memcmp(f.data(), at44.fields[c].data(), f.size() * sizeof(float)) == 0;
+    }
+
     // History holds steps 32, 40, 48, 56: step 32 is reachable, 31 is not.
     while (sim.step_count() > 32) history.step_back(sim);
     const bool refused = !history.step_back(sim) && sim.step_count() == 32;
 
-    return {identical && refused,
-            format("60 -> 50 bit-identical: %s; refused past oldest checkpoint (32): %s", identical ? "yes" : "NO",
-                   refused ? "yes" : "NO")};
+    return {identical && split && refused,
+            format("60 -> 50 bit-identical: %s; split replay to 44 bit-identical: %s; "
+                   "refused past oldest checkpoint (32): %s",
+                   identical ? "yes" : "NO", split ? "yes" : "NO", refused ? "yes" : "NO")};
 }
 
 REGISTER_TEST(rewind_determinism);

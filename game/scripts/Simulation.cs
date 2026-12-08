@@ -21,8 +21,12 @@ public class Simulation
 
     public void Step(int count) => _sim.Call("step", count);
     public void Reset() => _sim.Call("reset");
-    /// <summary>Goes back one step; false when that step is older than the saved history.</summary>
+    /// <summary>Aims one step further back; false when that step is older than the saved history.
+    /// The replay from the checkpoint runs in AdvanceRewind.</summary>
     public bool StepBack() => _sim.Call("step_back").AsBool();
+    /// <summary>Replays up to maxSteps toward the step-back target; returns the steps done.</summary>
+    public int AdvanceRewind(int maxSteps) => _sim.Call("advance_rewind", maxSteps).AsInt32();
+    public bool Rewinding => _sim.Call("is_rewinding").AsBool();
     public long OldestStep => _sim.Call("get_oldest_step").AsInt64();
     /// <summary>Time (cells/c) the wave reached the +x wall; negative while it has not.</summary>
     public double WallArrivalTime => _sim.Call("get_wall_arrival_time").AsDouble();
