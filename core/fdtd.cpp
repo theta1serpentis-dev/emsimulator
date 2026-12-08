@@ -309,6 +309,43 @@ void Simulation::reset() {
     step_count_ = 0;
 }
 
+State Simulation::save_state() const {
+    State s;
+    s.step = step_count_;
+    for (int c = 0; c < 6; ++c) s.fields[c] = fields_[c];
+    for (int a = 0; a < 3; ++a)
+        for (int p = 0; p < 4; ++p) s.psi[a][p] = pml_[a].psi[p];
+    return s;
+}
+
+void Simulation::load_state(const State& s) {
+    step_count_ = s.step;
+    for (int c = 0; c < 6; ++c) fields_[c] = s.fields[c];
+    for (int a = 0; a < 3; ++a)
+        for (int p = 0; p < 4; ++p) pml_[a].psi[p] = s.psi[a][p];
+}
+
+void History::record(const Simulation& sim) {
+    const long long step = sim.step_count();
+    if (step % interval_ != 0) return;
+    auto it = states_.begin();
+    while (it != states_.end() && it->step < step) ++it;
+    if (it != states_.end() && it->step == step) return;  // already saved (e.g. replaying after a step back)
+    states_.insert(it, sim.save_state());
+    if (int(states_.size()) > capacity_) states_.pop_front();
+}
+
+bool History::step_back(Simulation& sim) {
+    const long long target = sim.step_count() - 1;
+    const State* base = nullptr;
+    for (const State& s : states_)
+        if (s.step <= target) base = &s;
+    if (target < 0 || base == nullptr) return false;
+    sim.load_state(*base);
+    while (sim.step_count() < target) sim.step();
+    return true;
+}
+
 int Simulation::lattice_count(int axis, int stride) const { return config_.cells[axis] / stride + 1; }
 
 void Simulation::fields_at_node(int i, int j, int k, float* o) const {
