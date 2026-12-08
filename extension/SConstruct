@@ -1,0 +1,16 @@
+#!/usr/bin/env python
+# Builds the FdtdSim GDExtension into game/bin. Run from this folder: python -m SCons
+
+env = SConscript("godot-cpp/SConstruct", {"api_version": "4.7"})
+env.Append(CPPPATH=["src/", "../core/"])
+if env["CC"] == "cl":
+    env.Append(CXXFLAGS=["/openmp", "/O2"])
+else:
+    env.Append(CXXFLAGS=["-fopenmp"], LINKFLAGS=["-fopenmp"])
+
+sources = Glob("src/*.cpp") + [File("../core/fdtd.cpp")]
+library = env.SharedLibrary(
+    "../game/bin/fdtd{}{}".format(env["suffix"], env["SHLIBSUFFIX"]),
+    source=sources,
+)
+Default(library)
