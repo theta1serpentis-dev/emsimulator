@@ -64,6 +64,9 @@ public:
     int lattice_count(int axis, int stride) const;
     void sample_lattice(int stride, float* out) const;
 
+    // E and B at node (i, j, k), averaged from the staggered neighbours: Ex Ey Ez Bx By Bz.
+    void fields_at_node(int i, int j, int k, float* out) const;
+
 private:
     struct PmlAxis {
         std::vector<int> positions;  // node indices inside the PML on this axis
@@ -79,6 +82,7 @@ private:
     int offset_[3];
     double dt_;
     long long step_count_ = 0;
+    bool parallel_ = true;
     std::vector<float> fields_[6];
     PmlAxis pml_[3];
     Dipole dipole_;
