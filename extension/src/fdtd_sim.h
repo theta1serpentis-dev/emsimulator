@@ -18,6 +18,8 @@ public:
 
     void reset();
     void step(int64_t count);
+    bool step_back();                      // one step back; false when beyond the history
+    int64_t get_oldest_step() const;       // earliest step that step_back can reach
     int64_t get_step_count() const;
     double get_time() const;
     double get_dt() const;
@@ -31,4 +33,5 @@ protected:
 
 private:
     std::unique_ptr<fdtd::Simulation> sim_;
+    fdtd::History history_;
 };

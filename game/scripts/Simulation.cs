@@ -21,6 +21,9 @@ public class Simulation
 
     public void Step(int count) => _sim.Call("step", count);
     public void Reset() => _sim.Call("reset");
+    /// <summary>Goes back one step; false when that step is older than the saved history.</summary>
+    public bool StepBack() => _sim.Call("step_back").AsBool();
+    public long OldestStep => _sim.Call("get_oldest_step").AsInt64();
     public long StepCount => _sim.Call("get_step_count").AsInt64();
     public double Time => _sim.Call("get_time").AsDouble();
     public double Dt => _sim.Call("get_dt").AsDouble();
