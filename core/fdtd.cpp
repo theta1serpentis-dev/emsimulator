@@ -3,6 +3,7 @@
 #include <algorithm>
 #include <cmath>
 #include <stdexcept>
+#include <xmmintrin.h>
 
 namespace fdtd {
 
@@ -15,6 +16,15 @@ constexpr double PI = 3.14159265358979323846;
 constexpr double PML_ORDER = 3.0;
 constexpr double PML_SIGMA_MAX = 0.8 * (PML_ORDER + 1.0);
 constexpr double PML_ALPHA_MAX = 0.03;
+
+// Flushes denormal floats to zero on this thread while in scope. FDTD fills the grid ahead of a
+// wavefront with ~1e-40 values that the CPU handles up to 100x slower; zeroing them changes nothing
+// visible. Restored on exit, so the calling thread (e.g. Godot's) keeps its own FP mode.
+struct FlushDenormals {
+    unsigned int saved = _mm_getcsr();
+    FlushDenormals() { _mm_setcsr(saved | 0x8040); }  // FTZ | DAZ
+    ~FlushDenormals() { _mm_setcsr(saved); }
+};
 
 int wrap_next(int i, int n) { return i + 1 < n ? i + 1 : 0; }
 int wrap_prev(int i, int n) { return i > 0 ? i - 1 : n - 1; }
@@ -40,6 +50,7 @@ Simulation::Simulation(const Config& config) : config_(config), dt_(config.coura
         }
     }
     const size_t total = size_t(nodes_[0]) * nodes_[1] * nodes_[2];
+    parallel_ = total >= 100000;  // below this, thread start/sync costs more than it saves
     for (auto& f : fields_) f.assign(total, 0.0f);
     for (int a = 0; a < 3; ++a)
         if (config.boundary[a] == Boundary::Pml) build_pml(a);
@@ -96,9 +107,12 @@ void Simulation::update_h() {
     const float* ey = fields_[Ey].data();
     const float* ez = fields_[Ez].data();
 
+#pragma omp parallel if (parallel_)
+    {
+    FlushDenormals ftz;
     {
         const Span I = span(Hx, 0), J = span(Hx, 1), K = span(Hx, 2);
-#pragma omp parallel for schedule(static)
+#pragma omp for schedule(static)
         for (int i = I.lo; i < I.hi; ++i)
             for (int j = J.lo; j < J.hi; ++j) {
                 const size_t row = index(i, j, 0), row_jp = index(i, wrap_next(j, ny), 0);
@@ -110,7 +124,7 @@ void Simulation::update_h() {
     }
     {
         const Span I = span(Hy, 0), J = span(Hy, 1), K = span(Hy, 2);
-#pragma omp parallel for schedule(static)
+#pragma omp for schedule(static)
         for (int i = I.lo; i < I.hi; ++i)
             for (int j = J.lo; j < J.hi; ++j) {
                 const size_t row = index(i, j, 0), row_ip = index(wrap_next(i, nx), j, 0);
@@ -122,7 +136,7 @@ void Simulation::update_h() {
     }
     {
         const Span I = span(Hz, 0), J = span(Hz, 1), K = span(Hz, 2);
-#pragma omp parallel for schedule(static)
+#pragma omp for schedule(static)
         for (int i = I.lo; i < I.hi; ++i)
             for (int j = J.lo; j < J.hi; ++j) {
                 const size_t row = index(i, j, 0);
@@ -146,6 +160,7 @@ void Simulation::update_h() {
         apply_pml(2, Hx, Ey, pml_[2].psi[2], false, +1.0f);
         apply_pml(2, Hy, Ex, pml_[2].psi[3], false, -1.0f);
     }
+    }
 }
 
 void Simulation::update_e() {
@@ -158,9 +173,12 @@ void Simulation::update_e() {
     const float* hy = fields_[Hy].data();
     const float* hz = fields_[Hz].data();
 
+#pragma omp parallel if (parallel_)
+    {
+    FlushDenormals ftz;
     {
         const Span I = span(Ex, 0), J = span(Ex, 1), K = span(Ex, 2);
-#pragma omp parallel for schedule(static)
+#pragma omp for schedule(static)
         for (int i = I.lo; i < I.hi; ++i)
             for (int j = J.lo; j < J.hi; ++j) {
                 const size_t row = index(i, j, 0), row_jm = index(i, wrap_prev(j, ny), 0);
@@ -172,7 +190,7 @@ void Simulation::update_e() {
     }
     {
         const Span I = span(Ey, 0), J = span(Ey, 1), K = span(Ey, 2);
-#pragma omp parallel for schedule(static)
+#pragma omp for schedule(static)
         for (int i = I.lo; i < I.hi; ++i)
             for (int j = J.lo; j < J.hi; ++j) {
                 const size_t row = index(i, j, 0), row_im = index(wrap_prev(i, nx), j, 0);
@@ -184,7 +202,7 @@ void Simulation::update_e() {
     }
     {
         const Span I = span(Ez, 0), J = span(Ez, 1), K = span(Ez, 2);
-#pragma omp parallel for schedule(static)
+#pragma omp for schedule(static)
         for (int i = I.lo; i < I.hi; ++i)
             for (int j = J.lo; j < J.hi; ++j) {
                 const size_t row = index(i, j, 0);
@@ -208,52 +226,63 @@ void Simulation::update_e() {
         apply_pml(2, Ex, Hy, pml_[2].psi[0], true, -1.0f);
         apply_pml(2, Ey, Hx, pml_[2].psi[1], true, +1.0f);
     }
+    }
 }
 
 // Adds the CPML convolution term for the derivative along `axis` of `source` to `target`.
+// Called inside the parallel region of update_h / update_e: its loops are shared among the threads.
 // E updates use a backward difference at integer positions, H updates a forward one at half positions.
 void Simulation::apply_pml(int axis, Component target, Component source, std::vector<float>& psi, bool is_e,
                            float sign) {
     const PmlAxis& pml = pml_[axis];
-    std::vector<int> lists[3], slab;
-    for (int a = 0; a < 3; ++a) {
-        const Span s = span(target, a);
-        if (a == axis) {
-            for (int p = 0; p < int(pml.positions.size()); ++p) {
-                const int pos = pml.positions[p];
-                if (pos >= s.lo && pos < s.hi) {
-                    lists[a].push_back(pos);
-                    slab.push_back(p);
-                }
-            }
-        } else {
-            for (int v = s.lo; v < s.hi; ++v) lists[a].push_back(v);
-        }
-    }
-    const size_t stride = axis == 0 ? size_t(nodes_[1]) * nodes_[2] : axis == 1 ? size_t(nodes_[2]) : 1;
-    int dims[3] = {nodes_[0], nodes_[1], nodes_[2]};
-    dims[axis] = int(pml.positions.size());
+    const Span S0 = span(target, 0), S1 = span(target, 1), S2 = span(target, 2);
+    const Span along = axis == 0 ? S0 : axis == 1 ? S1 : S2;
+
+    struct Slab {
+        int pos, s;  // node index on `axis`, index into the PML coefficient / psi arrays
+    };
+    std::vector<Slab> slabs;
+    for (int p = 0; p < int(pml.positions.size()); ++p)
+        if (pml.positions[p] >= along.lo && pml.positions[p] < along.hi) slabs.push_back({pml.positions[p], p});
+
+    const int ny = nodes_[1], nz = nodes_[2], ns = int(pml.positions.size());
+    const size_t stride = axis == 0 ? size_t(ny) * nz : axis == 1 ? size_t(nz) : 1;
+    const size_t fwd = is_e ? 0 : stride, back = is_e ? stride : 0;  // d = src[id + fwd] - src[id - back]
     const float* b_arr = is_e ? pml.b_int.data() : pml.b_half.data();
     const float* c_arr = is_e ? pml.c_int.data() : pml.c_half.data();
-    const float k = sign * float(dt_);
+    const float kdt = sign * float(dt_);
     float* t = fields_[target].data();
     const float* src = fields_[source].data();
-    const int n0 = int(lists[0].size()), n1 = int(lists[1].size()), n2 = int(lists[2].size());
+    float* ps = psi.data();
 
-#pragma omp parallel for schedule(static)
-    for (int a0 = 0; a0 < n0; ++a0)
-        for (int a1 = 0; a1 < n1; ++a1)
-            for (int a2 = 0; a2 < n2; ++a2) {
-                const int q[3] = {lists[0][a0], lists[1][a1], lists[2][a2]};
-                const size_t id = index(q[0], q[1], q[2]);
-                const float d = is_e ? src[id] - src[id - stride] : src[id + stride] - src[id];
-                const int s = slab[axis == 0 ? a0 : axis == 1 ? a1 : a2];
-                int r[3] = {q[0], q[1], q[2]};
-                r[axis] = s;
-                float& ps = psi[(size_t(r[0]) * dims[1] + r[1]) * dims[2] + r[2]];
-                ps = b_arr[s] * ps + c_arr[s] * d;
-                t[id] += k * ps;
+    auto update = [&](size_t id, size_t pid, float b, float c) {
+        ps[pid] = b * ps[pid] + c * (src[id + fwd] - src[id - back]);
+        t[id] += kdt * ps[pid];
+    };
+
+    // psi is laid out like the field, with the `axis` coordinate replaced by the slab index.
+    if (axis == 0) {
+#pragma omp for schedule(static)
+        for (int j = S1.lo; j < S1.hi; ++j)
+            for (const Slab& sl : slabs) {
+                const size_t row = index(sl.pos, j, 0), prow = (size_t(sl.s) * ny + j) * nz;
+                for (int k = S2.lo; k < S2.hi; ++k) update(row + k, prow + k, b_arr[sl.s], c_arr[sl.s]);
             }
+    } else if (axis == 1) {
+#pragma omp for schedule(static)
+        for (int i = S0.lo; i < S0.hi; ++i)
+            for (const Slab& sl : slabs) {
+                const size_t row = index(i, sl.pos, 0), prow = (size_t(i) * ns + sl.s) * nz;
+                for (int k = S2.lo; k < S2.hi; ++k) update(row + k, prow + k, b_arr[sl.s], c_arr[sl.s]);
+            }
+    } else {
+#pragma omp for schedule(static)
+        for (int i = S0.lo; i < S0.hi; ++i)
+            for (int j = S1.lo; j < S1.hi; ++j) {
+                const size_t row = index(i, j, 0), prow = (size_t(i) * ny + j) * ns;
+                for (const Slab& sl : slabs) update(row + sl.pos, prow + sl.s, b_arr[sl.s], c_arr[sl.s]);
+            }
+    }
 }
 
 double Simulation::dipole_current(double t) const {
@@ -282,29 +311,31 @@ void Simulation::reset() {
 
 int Simulation::lattice_count(int axis, int stride) const { return config_.cells[axis] / stride + 1; }
 
-void Simulation::sample_lattice(int stride, float* out) const {
-    const int cx = lattice_count(0, stride), cy = lattice_count(1, stride), cz = lattice_count(2, stride);
+void Simulation::fields_at_node(int i, int j, int k, float* o) const {
+    const int im = std::max(i - 1, 0), jm = std::max(j - 1, 0), km = std::max(k - 1, 0);
     const float* ex = fields_[Ex].data();
     const float* ey = fields_[Ey].data();
     const float* ez = fields_[Ez].data();
     const float* hx = fields_[Hx].data();
     const float* hy = fields_[Hy].data();
     const float* hz = fields_[Hz].data();
+    o[0] = 0.5f * (ex[index(im, j, k)] + ex[index(i, j, k)]);
+    o[1] = 0.5f * (ey[index(i, jm, k)] + ey[index(i, j, k)]);
+    o[2] = 0.5f * (ez[index(i, j, km)] + ez[index(i, j, k)]);
+    o[3] = 0.25f * (hx[index(i, jm, km)] + hx[index(i, j, km)] + hx[index(i, jm, k)] + hx[index(i, j, k)]);
+    o[4] = 0.25f * (hy[index(im, j, km)] + hy[index(i, j, km)] + hy[index(im, j, k)] + hy[index(i, j, k)]);
+    o[5] = 0.25f * (hz[index(im, jm, k)] + hz[index(i, jm, k)] + hz[index(im, j, k)] + hz[index(i, j, k)]);
+}
+
+void Simulation::sample_lattice(int stride, float* out) const {
+    const int cx = lattice_count(0, stride), cy = lattice_count(1, stride), cz = lattice_count(2, stride);
 
 #pragma omp parallel for schedule(static)
     for (int sx = 0; sx < cx; ++sx)
         for (int sy = 0; sy < cy; ++sy)
-            for (int sz = 0; sz < cz; ++sz) {
-                const int i = offset_[0] + sx * stride, j = offset_[1] + sy * stride, k = offset_[2] + sz * stride;
-                const int im = std::max(i - 1, 0), jm = std::max(j - 1, 0), km = std::max(k - 1, 0);
-                float* o = out + ((size_t(sx) * cy + sy) * cz + sz) * 6;
-                o[0] = 0.5f * (ex[index(im, j, k)] + ex[index(i, j, k)]);
-                o[1] = 0.5f * (ey[index(i, jm, k)] + ey[index(i, j, k)]);
-                o[2] = 0.5f * (ez[index(i, j, km)] + ez[index(i, j, k)]);
-                o[3] = 0.25f * (hx[index(i, jm, km)] + hx[index(i, j, km)] + hx[index(i, jm, k)] + hx[index(i, j, k)]);
-                o[4] = 0.25f * (hy[index(im, j, km)] + hy[index(i, j, km)] + hy[index(im, j, k)] + hy[index(i, j, k)]);
-                o[5] = 0.25f * (hz[index(im, jm, k)] + hz[index(i, jm, k)] + hz[index(im, j, k)] + hz[index(i, j, k)]);
-            }
+            for (int sz = 0; sz < cz; ++sz)
+                fields_at_node(offset_[0] + sx * stride, offset_[1] + sy * stride, offset_[2] + sz * stride,
+                               out + ((size_t(sx) * cy + sy) * cz + sz) * 6);
 }
 
 }  // namespace fdtd
