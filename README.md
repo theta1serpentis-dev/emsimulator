@@ -32,4 +32,23 @@ dotnet build
 
 Then open `game/project.godot` in Godot 4.7 .NET and press Play, or run `godot --path game`.
 
-Controls (so far): hold right mouse button to look, WASD to fly, E/Q up/down, Shift for 3x speed, mouse wheel while holding the right button to change fly speed, Tab to cycle the arrows: E, B, E and B.
+Controls:
+
+| Input | Action |
+|---|---|
+| Hold RMB + mouse | look around |
+| WASD, E / Q | fly, up / down (Shift 3x) |
+| RMB + wheel | fly speed |
+| Wheel | zoom toward the cursor |
+| LMB drag | orbit |
+| Alt + LMB drag, MMB drag | pan |
+| F | recentre on the box |
+| Space | pause / play |
+| `.` / `,` | step forward / back (while paused) |
+| + / - | sim speed |
+| R | restart |
+| Tab | arrows: E, B, E and B |
+| H | hide HUD |
+| Esc | quit |
+
+The sim actions also have buttons at the bottom of the screen.
