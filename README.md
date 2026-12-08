@@ -20,3 +20,16 @@ build/core_tests.exe
 ```
 
 The test runner prints PASS/FAIL per test and exits non-zero if any test fails.
+
+## Run the app
+
+```
+cd extension
+python -m SCons          # builds game/bin/fdtd.windows.template_debug.x86_64.dll (first build compiles godot-cpp, a few minutes)
+cd ../game
+dotnet build
+```
+
+Then open `game/project.godot` in Godot 4.7 .NET and press Play, or run `godot --path game`.
+
+Controls (so far): hold right mouse button to look, WASD to fly, E/Q up/down, Shift for 3x speed, mouse wheel while holding the right button to change fly speed.
