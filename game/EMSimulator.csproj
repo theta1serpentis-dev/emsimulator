@@ -4,5 +4,6 @@
     <EnableDynamicLoading>true</EnableDynamicLoading>
     <RootNamespace>EMSimulator</RootNamespace>
     <Nullable>disable</Nullable>
+    <Optimize>true</Optimize>
   </PropertyGroup>
 </Project>

@@ -3,7 +3,7 @@ using Godot;
 namespace EMSimulator;
 
 /// <summary>
-/// View A: constant-size points on the sampling lattice, one arrow per point showing the field,
+/// View A: constant-size points on the sampling lattice, E and/or B arrows at every point,
 /// a faint outline of the simulation box and the dipole rod at the centre.
 ///
 /// Axes: the simulation's z axis (dipole direction) is drawn as Godot's up axis Y.
@@ -18,7 +18,9 @@ public partial class FieldView : Node3D
     private int _count;   // lattice points per axis
     private float _spacing;
     private float _half;  // half box size in world units
-    private MultiMesh _arrows;
+    private ArrowMode? _shownMode;
+    private MultiMesh _eArrows;
+    private MultiMesh _bArrows;
     private float[] _buffer;
 
     public void Build(int interiorCells, int stride, int latticeCount)
@@ -30,7 +32,9 @@ public partial class FieldView : Node3D
         AddChild(BuildPoints());
         AddChild(BuildOutline());
         AddChild(BuildDipoleRod());
-        AddChild(BuildArrows());
+        _eArrows = BuildArrowSet();
+        _bArrows = BuildArrowSet();
+        _buffer = new float[_eArrows.InstanceCount * 16];
     }
 
     private Vector3 LatticePosition(int sx, int sy, int sz) =>
@@ -88,34 +92,78 @@ public partial class FieldView : Node3D
         return new MeshInstance3D { Mesh = mesh };
     }
 
-    private MultiMeshInstance3D BuildArrows()
+    /// <summary>A thin arrow of length 1 along +Y with its tail at the origin: shaft plus cone head.</summary>
+    private static ArrayMesh BuildArrowMesh()
     {
-        // A cone of height 1 along +Y; each instance's transform stretches and turns it.
-        var cone = new CylinderMesh { TopRadius = 0f, BottomRadius = 0.5f, Height = 1f, RadialSegments = 6, Rings = 1 };
+        const int segments = 8;
+        const float shaftRadius = 0.025f, headRadius = 0.08f, headStart = 0.72f;
+        var st = new SurfaceTool();
+        st.Begin(Mesh.PrimitiveType.Triangles);
+        Vector3 Ring(float radius, float y, int i)
+        {
+            float a = Mathf.Tau * i / segments;
+            return new Vector3(radius * Mathf.Cos(a), y, radius * Mathf.Sin(a));
+        }
+        for (int i = 0; i < segments; i++)
+        {
+            int n = i + 1;
+            // shaft side
+            Vector3 a0 = Ring(shaftRadius, 0f, i), a1 = Ring(shaftRadius, 0f, n);
+            Vector3 b0 = Ring(shaftRadius, headStart, i), b1 = Ring(shaftRadius, headStart, n);
+            st.AddVertex(a0); st.AddVertex(b0); st.AddVertex(b1);
+            st.AddVertex(a0); st.AddVertex(b1); st.AddVertex(a1);
+            // head base disc and cone
+            Vector3 h0 = Ring(headRadius, headStart, i), h1 = Ring(headRadius, headStart, n);
+            Vector3 baseCentre = new(0, headStart, 0), tip = new(0, 1f, 0);
+            st.AddVertex(baseCentre); st.AddVertex(h1); st.AddVertex(h0);
+            st.AddVertex(h0); st.AddVertex(h1); st.AddVertex(tip);
+        }
+        return st.Commit();
+    }
+
+    private MultiMesh BuildArrowSet()
+    {
         var material = Unshaded(Colors.White);
         material.VertexColorUseAsAlbedo = true;  // per-instance colour from the MultiMesh
-        cone.Material = material;
+        material.CullMode = BaseMaterial3D.CullModeEnum.Disabled;
+        var mesh = BuildArrowMesh();
+        mesh.SurfaceSetMaterial(0, material);
 
-        _arrows = new MultiMesh
+        var multimesh = new MultiMesh
         {
             TransformFormat = MultiMesh.TransformFormatEnum.Transform3D,
             UseColors = true,
-            Mesh = cone,
+            Mesh = mesh,
             InstanceCount = _count * _count * _count,
         };
-        _buffer = new float[_arrows.InstanceCount * 16];
-        return new MultiMeshInstance3D { Multimesh = _arrows };
+        AddChild(new MultiMeshInstance3D { Multimesh = multimesh });
+        return multimesh;
     }
 
-    /// <summary>Updates the arrows from a SampleLattice result; component 0 = E, 3 = B.</summary>
-    public void UpdateArrows(float[] lattice, int component)
+    /// <summary>Shows E, B or both from a SampleLattice result.</summary>
+    public void UpdateArrows(float[] lattice, ArrowMode mode)
+    {
+        bool showE = mode != ArrowMode.B, showB = mode != ArrowMode.E;
+        if (mode != _shownMode)
+        {
+            _eArrows.VisibleInstanceCount = showE ? -1 : 0;
+            _bArrows.VisibleInstanceCount = showB ? -1 : 0;
+            _shownMode = mode;
+        }
+        if (showE) FillArrows(_eArrows, lattice, 0, ERamp);
+        if (showB) FillArrows(_bArrows, lattice, 3, BRamp);
+    }
+
+    private void FillArrows(MultiMesh arrows, float[] lattice, int component, Color[] ramp)
     {
         float maxLength = 0.9f * _spacing;
-        int n = 0;
-        for (int sx = 0; sx < _count; sx++)
+        // Each x-slice is filled on its own CPU core; slices write to separate parts of the buffer.
+        System.Threading.Tasks.Parallel.For(0, _count, sx =>
+        {
             for (int sy = 0; sy < _count; sy++)
-                for (int sz = 0; sz < _count; sz++, n++)
+                for (int sz = 0; sz < _count; sz++)
                 {
+                    int n = (sx * _count + sy) * _count + sz;
                     int f = n * 6 + component;
                     var field = new Vector3(lattice[f], lattice[f + 2], -lattice[f + 1]);
                     float magnitude = field.Length();
@@ -126,10 +174,10 @@ public partial class FieldView : Node3D
                     Vector3 helper = Mathf.Abs(dir.Y) < 0.9f ? Vector3.Up : Vector3.Right;
                     Vector3 side = dir.Cross(helper).Normalized();
                     Vector3 other = side.Cross(dir);
-                    float width = 0.35f * length;
-                    Vector3 x = side * width, y = dir * length, z = other * width;
-                    Vector3 origin = LatticePosition(sx, sy, sz) + dir * (length / 2f);  // tail at the point
-                    Color color = ColorFor(t);
+                    // Uniform scale keeps the arrow's shape; the tail sits on the lattice point.
+                    Vector3 x = side * length, y = dir * length, z = other * length;
+                    Vector3 origin = LatticePosition(sx, sy, sz);
+                    Color color = t < 0.5f ? ramp[0].Lerp(ramp[1], t * 2f) : ramp[1].Lerp(ramp[2], (t - 0.5f) * 2f);
 
                     // MultiMesh buffer layout: 3x4 transform row by row, then RGBA.
                     int b = n * 16;
@@ -138,13 +186,13 @@ public partial class FieldView : Node3D
                     _buffer[b + 8] = x.Z; _buffer[b + 9] = y.Z; _buffer[b + 10] = z.Z; _buffer[b + 11] = origin.Z;
                     _buffer[b + 12] = color.R; _buffer[b + 13] = color.G; _buffer[b + 14] = color.B; _buffer[b + 15] = 1f;
                 }
-        _arrows.Buffer = _buffer;
+        });
+        arrows.Buffer = _buffer;
     }
 
-    private static readonly Color Weak = new(0.15f, 0.25f, 0.75f);
-    private static readonly Color Mid = new(0.1f, 0.85f, 0.9f);
-    private static readonly Color Strong = new(1.0f, 0.9f, 0.3f);
-
-    private static Color ColorFor(float t) =>
-        t < 0.5f ? Weak.Lerp(Mid, t * 2f) : Mid.Lerp(Strong, (t - 0.5f) * 2f);
+    // Weak -> medium -> strong. E is cool (blue to white), B is warm (red to yellow).
+    private static readonly Color[] ERamp = { new(0.1f, 0.2f, 0.7f), new(0.1f, 0.75f, 0.95f), new(0.85f, 0.97f, 1f) };
+    private static readonly Color[] BRamp = { new(0.55f, 0.08f, 0.1f), new(1f, 0.45f, 0.1f), new(1f, 0.92f, 0.45f) };
 }
+
+public enum ArrowMode { E, B, Both }
