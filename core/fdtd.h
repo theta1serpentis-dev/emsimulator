@@ -130,6 +130,10 @@ public:
 
     void record(const Simulation& sim);  // call after each step; saves on checkpoint steps
     bool step_back(Simulation& sim);     // to step_count - 1; false if that is older than the history
+    // Puts sim on the last checkpoint at or before `target` without replaying (left as is when it is
+    // already between that checkpoint and target); the caller steps forward to target, which lets the
+    // app spread the replay over frames. False if target is older than the history.
+    bool rewind_to(Simulation& sim, long long target);
     void clear() { states_.clear(); }
     long long oldest_step() const { return states_.empty() ? -1 : states_.front().step; }
 

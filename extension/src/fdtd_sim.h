@@ -18,7 +18,11 @@ public:
 
     void reset();
     void step(int64_t count);
-    bool step_back();                      // one step back; false when beyond the history
+    // One step back; false when beyond the history. Only aims the rewind: advance_rewind replays
+    // the steps from the checkpoint, so the app can spread that work over frames.
+    bool step_back();
+    int64_t advance_rewind(int64_t max_steps);  // replays up to max_steps toward the target; returns steps done
+    bool is_rewinding() const { return rewind_target_ >= 0; }
     int64_t get_oldest_step() const;       // earliest step that step_back can reach
     double get_wall_arrival_time() const;  // when the wave reached the +x wall on the equator; -1 = not yet
     double get_wall_distance_cells() const;
@@ -37,4 +41,5 @@ private:
     std::unique_ptr<fdtd::Simulation> sim_;
     fdtd::History history_;
     fdtd::ArrivalProbe wall_probe_{0, 0, 0, 0.0};
+    int64_t rewind_target_ = -1;  // step being rewound to; -1 when not rewinding
 };

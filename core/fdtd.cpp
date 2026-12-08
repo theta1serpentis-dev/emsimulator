@@ -344,13 +344,19 @@ void History::record(const Simulation& sim) {
     if (int(states_.size()) > capacity_) states_.pop_front();
 }
 
-bool History::step_back(Simulation& sim) {
-    const long long target = sim.step_count() - 1;
+bool History::rewind_to(Simulation& sim, long long target) {
     const State* base = nullptr;
     for (const State& s : states_)
         if (s.step <= target) base = &s;
     if (target < 0 || base == nullptr) return false;
-    sim.load_state(*base);
+    const long long now = sim.step_count();
+    if (now < base->step || now > target) sim.load_state(*base);
+    return true;
+}
+
+bool History::step_back(Simulation& sim) {
+    const long long target = sim.step_count() - 1;
+    if (!rewind_to(sim, target)) return false;
     while (sim.step_count() < target) sim.step();
     return true;
 }

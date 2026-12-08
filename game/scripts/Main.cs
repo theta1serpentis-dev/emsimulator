@@ -139,6 +139,7 @@ public partial class Main : Node3D
     private void StepForward()
     {
         if (!_paused) { ShowMessage("Pause first (Space) to step"); return; }
+        if (_sim.Rewinding) return;
         _sim.Step(1);
     }
 
@@ -161,10 +162,12 @@ public partial class Main : Node3D
         _arrivalHandled = false;
     }
 
-    // Wavefront timing aid: pause once when the wave first reaches the wall.
+    // Wavefront timing aid: pause when the wave first reaches the wall. Re-armed whenever the
+    // arrival is undone (restart, or a step back to before it).
     private void CheckWallArrival()
     {
-        if (_arrivalHandled || _sim.WallArrivalTime < 0) return;
+        if (_sim.WallArrivalTime < 0) { _arrivalHandled = false; return; }
+        if (_arrivalHandled) return;
         _arrivalHandled = true;
         _paused = true;
         ShowMessage("Paused: the wave just reached the wall. Space to continue.", 6.0);
@@ -184,12 +187,15 @@ public partial class Main : Node3D
         AdvanceSimulation(delta);
         CheckWallArrival();
 
-        var timer = Stopwatch.StartNew();
-        float[] lattice = _sim.SampleLattice(Stride);
-        _sampleMs = 0.9 * _sampleMs + 0.1 * timer.Elapsed.TotalMilliseconds;
-        timer.Restart();
-        _view.UpdateArrows(lattice, _arrowMode);
-        _arrowsMs = 0.9 * _arrowsMs + 0.1 * timer.Elapsed.TotalMilliseconds;
+        if (!_sim.Rewinding)  // mid-replay the fields are from an earlier step: keep the last picture
+        {
+            var timer = Stopwatch.StartNew();
+            float[] lattice = _sim.SampleLattice(Stride);
+            _sampleMs = 0.9 * _sampleMs + 0.1 * timer.Elapsed.TotalMilliseconds;
+            timer.Restart();
+            _view.UpdateArrows(lattice, _arrowMode);
+            _arrowsMs = 0.9 * _arrowsMs + 0.1 * timer.Elapsed.TotalMilliseconds;
+        }
 
         _messageTime -= delta;
         UpdateHud();
@@ -199,9 +205,15 @@ public partial class Main : Node3D
     private void AdvanceSimulation(double delta)
     {
         int steps = 0;
-        if (!_paused)
+        int budgetSteps = Mathf.Clamp((int)(StepBudgetMs / _avgStepMs), 1, 200);
+        if (_sim.Rewinding)
         {
-            int budgetSteps = Mathf.Clamp((int)(StepBudgetMs / _avgStepMs), 1, 200);
+            var rewindTimer = Stopwatch.StartNew();
+            int done = _sim.AdvanceRewind(budgetSteps);
+            if (done > 0) _avgStepMs = 0.9 * _avgStepMs + 0.1 * (rewindTimer.Elapsed.TotalMilliseconds / done);
+        }
+        else if (!_paused)
+        {
             int speed = Speeds[_speedIndex];
             if (speed == 0)
                 steps = budgetSteps;
@@ -226,7 +238,7 @@ public partial class Main : Node3D
         if (!_hud.Visible) return;
         double lambda = _preset.WavelengthMeters;
         int speed = Speeds[_speedIndex];
-        string state = _paused ? "PAUSED" : "running";
+        string state = _sim.Rewinding ? "rewinding" : _paused ? "PAUSED" : "running";
         string target = speed == 0 ? "max" : $"{speed}/s";
 
         _hud.Title = $"{_preset.Name}:  wavelength {Units.Length(lambda)}   frequency {Units.Frequency(Units.SpeedOfLight / lambda)}";
