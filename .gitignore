@@ -1,0 +1,36 @@
+# C++ / SCons build outputs
+*.obj
+*.o
+*.lib
+*.a
+*.exp
+*.pdb
+*.ilk
+*.dll
+*.so
+*.exe
+.sconsign*.dblite
+build/
+bin/
+
+# Godot
+game/.godot/
+game/.import/
+*.translation
+
+# .NET
+game/.mono/
+game/bin/
+game/obj/
+*.csproj.user
+
+# Editors / OS
+.vs/
+.vscode/
+*.swp
+Thumbs.db
+.DS_Store
+
+# Secrets
+.env
+.env.*
