@@ -32,4 +32,4 @@ dotnet build
 
 Then open `game/project.godot` in Godot 4.7 .NET and press Play, or run `godot --path game`.
 
-Controls (so far): hold right mouse button to look, WASD to fly, E/Q up/down, Shift for 3x speed, mouse wheel while holding the right button to change fly speed.
+Controls (so far): hold right mouse button to look, WASD to fly, E/Q up/down, Shift for 3x speed, mouse wheel while holding the right button to change fly speed, Tab to cycle the arrows: E, B, E and B.
