@@ -19,7 +19,10 @@ public partial class Main : Node3D
     private FieldView _view;
     private CameraController _camera;
     private Hud _hud;
+    private Ruler _ruler;
     private float _boxSize;
+    private ScalePreset _preset = Units.Presets[0];
+    private bool _arrivalHandled;              // auto-pause at the wall only once per run
 
     private bool _paused;
     private int _speedIndex = Speeds.Length - 1;
@@ -63,9 +66,51 @@ public partial class Main : Node3D
         _hud.AddButton("Restart  [R]", Restart);
         _hud.AddButton("Arrows  [Tab]", CycleArrows);
         _hud.AddButton("Recentre  [F]", () => _camera.Frame(Vector3.Zero, _boxSize));
+        _hud.AddSeparator();
+        for (int i = 0; i < Units.Presets.Length; i++)
+        {
+            int index = i;  // captured by the lambda
+            _hud.AddButton($"{Units.Presets[i].Name}  [{i + 1}]", () => ApplyPreset(index));
+        }
 
+        _ruler = new Ruler();
+        AddChild(_ruler);
+
+        int startPreset = 0;
         foreach (string arg in OS.GetCmdlineUserArgs())
+        {
             if (arg.StartsWith("--arrows=")) _arrowMode = System.Enum.Parse<ArrowMode>(arg.Substring("--arrows=".Length), true);
+            if (arg.StartsWith("--preset=")) startPreset = int.Parse(arg.Substring("--preset=".Length)) - 1;
+        }
+        ApplyPreset(startPreset);
+    }
+
+    // ---- Real units ----
+    // The sim runs in cells and cells/c; a preset fixes the real wavelength, which sets the cell size.
+
+    private double CellMeters => _preset.WavelengthMeters / _sim.WavelengthCells;
+    private double CellsToMeters(double cells) => cells * CellMeters;
+    private double SimTimeToSeconds(double cellsOverC) => cellsOverC * CellMeters / Units.SpeedOfLight;
+
+    private void ApplyPreset(int index)
+    {
+        _preset = Units.Presets[index];
+        float tickSpacing = (float)(_sim.WavelengthCells * FieldView.CellSize);
+        _ruler.Build(_boxSize / 2, tickSpacing, _preset.WavelengthMeters);
+    }
+
+    // Clock style: fixed two decimals, e.g. "10.17 ns".
+    private string FormatTime(double cellsOverC)
+    {
+        var (unit, seconds) = Units.TimeUnit(SimTimeToSeconds(_sim.WallDistanceCells));
+        return $"{(SimTimeToSeconds(cellsOverC) / seconds).ToString("F2", System.Globalization.CultureInfo.InvariantCulture)} {unit}";
+    }
+
+    // Short durations, three significant digits, e.g. "0.0104 ns".
+    private string FormatDuration(double cellsOverC)
+    {
+        var (unit, seconds) = Units.TimeUnit(SimTimeToSeconds(_sim.WallDistanceCells));
+        return $"{Units.Sig3(SimTimeToSeconds(cellsOverC) / seconds)} {unit}";
     }
 
     public override void _UnhandledInput(InputEvent @event)
@@ -82,6 +127,9 @@ public partial class Main : Node3D
             case Key.Tab when !key.Echo: CycleArrows(); break;
             case Key.F when !key.Echo: _camera.Frame(Vector3.Zero, _boxSize); break;
             case Key.H when !key.Echo: _hud.Visible = !_hud.Visible; break;
+            case Key.Key1 or Key.Kp1 when !key.Echo: ApplyPreset(0); break;
+            case Key.Key2 or Key.Kp2 when !key.Echo: ApplyPreset(1); break;
+            case Key.Key3 or Key.Kp3 when !key.Echo: ApplyPreset(2); break;
             case Key.Escape: GetTree().Quit(); break;
         }
     }
@@ -110,20 +158,31 @@ public partial class Main : Node3D
     {
         _sim.Reset();
         _stepCarry = 0;
+        _arrivalHandled = false;
+    }
+
+    // Wavefront timing aid: pause once when the wave first reaches the wall.
+    private void CheckWallArrival()
+    {
+        if (_arrivalHandled || _sim.WallArrivalTime < 0) return;
+        _arrivalHandled = true;
+        _paused = true;
+        ShowMessage("Paused: the wave just reached the wall. Space to continue.", 6.0);
     }
 
     private void CycleArrows() => _arrowMode = (ArrowMode)(((int)_arrowMode + 1) % 3);  // E -> B -> both -> E
 
-    private void ShowMessage(string text)
+    private void ShowMessage(string text, double seconds = 2.5)
     {
         _message = text;
-        _messageTime = 2.5;
+        _messageTime = seconds;
     }
 
     public override void _Process(double delta)
     {
         RunActionsForTesting();
         AdvanceSimulation(delta);
+        CheckWallArrival();
 
         var timer = Stopwatch.StartNew();
         float[] lattice = _sim.SampleLattice(Stride);
@@ -165,15 +224,25 @@ public partial class Main : Node3D
     private void UpdateHud()
     {
         if (!_hud.Visible) return;
+        double lambda = _preset.WavelengthMeters;
         int speed = Speeds[_speedIndex];
         string state = _paused ? "PAUSED" : "running";
         string target = speed == 0 ? "max" : $"{speed}/s";
-        _hud.Text = $"{state}   step {_sim.StepCount}   t = {_sim.Time:F1} cells/c   (step back to {_sim.OldestStep})\n" +
+
+        _hud.Title = $"{_preset.Name}:  wavelength {Units.Length(lambda)}   frequency {Units.Frequency(Units.SpeedOfLight / lambda)}";
+
+        double wallCells = _sim.WallDistanceCells;
+        double arrival = _sim.WallArrivalTime;
+        string wall = $"Wall {Units.Length(CellsToMeters(wallCells))} from the dipole: light needs {FormatTime(wallCells)}, " +
+                      (arrival >= 0 ? $"the wave arrived at {FormatTime(arrival)}" : "the wave has not arrived yet");
+
+        _hud.Info = $"time {FormatTime(_sim.Time)}   ({state}, step {_sim.StepCount}, can step back to {_sim.OldestStep})\n" +
+                    $"box {Units.Length(CellsToMeters(_sim.InteriorCells))}   cell {Units.Length(CellMeters)}   " +
+                    $"one step = {FormatDuration(_sim.Dt)}\n" +
+                    $"{wall}\n" +
                     $"sim speed {target}: {_stepsPerSecond:F0} steps/s ({_avgStepMs:F1} ms/step)   {Engine.GetFramesPerSecond():F0} fps\n" +
-                    $"arrows: {ArrowLabel()}   (sample {_sampleMs:F1} ms, arrows {_arrowsMs:F1} ms)\n" +
-                    "RMB look · WASD fly · E/Q up/down · Shift fast · RMB+wheel fly speed\n" +
-                    "LMB drag orbit · Alt+LMB / MMB pan · wheel zoom · F recentre · H hide HUD · Esc quit" +
-                    (_messageTime > 0 ? $"\n\n{_message}" : "");
+                    $"arrows: {ArrowLabel()}";
+        _hud.Status = _messageTime > 0 ? _message : "";
     }
 
     private string ArrowLabel() => _arrowMode switch
