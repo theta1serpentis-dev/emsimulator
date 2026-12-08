@@ -29,7 +29,7 @@ public partial class CameraController : Camera3D
     /// <summary>Places the camera so the whole box (of the given size) is in view, pivot at its centre.</summary>
     public void Frame(Vector3 centre, float boxSize)
     {
-        PivotDistance = boxSize * 1.35f;
+        PivotDistance = boxSize * 1.75f;  // the whole box, ruler included, fits a 60 degree view
         SetAngles(0f, -0.18f);
         Position = centre - Forward * PivotDistance;
     }

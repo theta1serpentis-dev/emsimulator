@@ -48,7 +48,8 @@ Controls:
 | + / - | sim speed |
 | R | restart |
 | Tab | arrows: E, B, E and B |
+| 1 / 2 / 3 | scale: Radio (1 m), Wi-Fi (12.5 cm), Visible light (500 nm) |
 | H | hide HUD |
 | Esc | quit |
 
-The sim actions also have buttons at the bottom of the screen.
+The sim actions also have buttons at the bottom of the screen. The HUD shows real units for the chosen scale, and the sim pauses once when the wave reaches the wall (on Radio: 3 m, light needs 10 ns).

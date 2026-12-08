@@ -325,6 +325,15 @@ void Simulation::load_state(const State& s) {
         for (int p = 0; p < 4; ++p) pml_[a].psi[p] = s.psi[a][p];
 }
 
+void ArrivalProbe::update(const Simulation& sim) {
+    if (arrival_ >= 0.0) return;
+    float f[6];
+    sim.fields_at_node(node_[0], node_[1], node_[2], f);
+    if (std::sqrt(double(f[0]) * f[0] + double(f[1]) * f[1] + double(f[2]) * f[2]) > threshold_) arrival_ = sim.time();
+}
+
+double dipole_far_field(const Dipole& dipole, double r) { return dipole.amplitude * dipole.omega / (4.0 * PI * r); }
+
 void History::record(const Simulation& sim) {
     const long long step = sim.step_count();
     if (step % interval_ != 0) return;
