@@ -150,11 +150,11 @@ public partial class FieldView : Node3D
             _bArrows.VisibleInstanceCount = showB ? -1 : 0;
             _shownMode = mode;
         }
-        if (showE) FillArrows(_eArrows, lattice, 0, ERamp);
-        if (showB) FillArrows(_bArrows, lattice, 3, BRamp);
+        if (showE) FillArrows(_eArrows, lattice, 0, EColor);
+        if (showB) FillArrows(_bArrows, lattice, 3, BColor);
     }
 
-    private void FillArrows(MultiMesh arrows, float[] lattice, int component, Color[] ramp)
+    private void FillArrows(MultiMesh arrows, float[] lattice, int component, Color color)
     {
         float maxLength = 0.9f * _spacing;
         // Each x-slice is filled on its own CPU core; slices write to separate parts of the buffer.
@@ -177,7 +177,6 @@ public partial class FieldView : Node3D
                     // Uniform scale keeps the arrow's shape; the tail sits on the lattice point.
                     Vector3 x = side * length, y = dir * length, z = other * length;
                     Vector3 origin = LatticePosition(sx, sy, sz);
-                    Color color = t < 0.5f ? ramp[0].Lerp(ramp[1], t * 2f) : ramp[1].Lerp(ramp[2], (t - 0.5f) * 2f);
 
                     // MultiMesh buffer layout: 3x4 transform row by row, then RGBA.
                     int b = n * 16;
@@ -190,9 +189,9 @@ public partial class FieldView : Node3D
         arrows.Buffer = _buffer;
     }
 
-    // Weak -> medium -> strong. E is cool (blue to white), B is warm (red to yellow).
-    private static readonly Color[] ERamp = { new(0.1f, 0.2f, 0.7f), new(0.1f, 0.75f, 0.95f), new(0.85f, 0.97f, 1f) };
-    private static readonly Color[] BRamp = { new(0.55f, 0.08f, 0.1f), new(1f, 0.45f, 0.1f), new(1f, 0.92f, 0.45f) };
+    // One flat colour per field; arrow length alone shows strength (glow by strength is for View B).
+    private static readonly Color EColor = new(0.2f, 0.7f, 1.0f);
+    private static readonly Color BColor = new(1.0f, 0.55f, 0.15f);
 }
 
 public enum ArrowMode { E, B, Both }

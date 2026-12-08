@@ -1,6 +1,7 @@
 #pragma once
 
 #include <cstddef>
+#include <deque>
 #include <vector>
 
 // 3D FDTD on a Yee grid in normalized units: c = 1, cell size dx = 1, eps0 = mu0 = 1,
@@ -35,6 +36,13 @@ struct Span {
     int lo, hi;  // [lo, hi)
 };
 
+// Everything that changes during a run: fields, PML memory and the step counter.
+struct State {
+    long long step = 0;
+    std::vector<float> fields[6];
+    std::vector<float> psi[3][4];
+};
+
 class Simulation {
 public:
     explicit Simulation(const Config& config);
@@ -44,6 +52,8 @@ public:
     void update_e();
     void advance_time() { ++step_count_; }
     void reset();
+    State save_state() const;
+    void load_state(const State& state);
 
     Dipole& dipole() { return dipole_; }
     double dipole_current(double t) const;
@@ -86,6 +96,24 @@ private:
     std::vector<float> fields_[6];
     PmlAxis pml_[3];
     Dipole dipole_;
+};
+
+// Step-back support. FDTD with PML cannot run backwards, so the history keeps a full State
+// every `interval` steps (at most `capacity` of them) and reaches an earlier step by loading
+// the last checkpoint before it and recomputing forward. The update is deterministic, so the
+// result is bit-identical to the original run.
+class History {
+public:
+    History(int interval, int capacity) : interval_(interval), capacity_(capacity) {}
+
+    void record(const Simulation& sim);  // call after each step; saves on checkpoint steps
+    bool step_back(Simulation& sim);     // to step_count - 1; false if that is older than the history
+    void clear() { states_.clear(); }
+    long long oldest_step() const { return states_.empty() ? -1 : states_.front().step; }
+
+private:
+    int interval_, capacity_;
+    std::deque<State> states_;  // ordered by step
 };
 
 }  // namespace fdtd

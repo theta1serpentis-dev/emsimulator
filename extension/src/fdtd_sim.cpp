@@ -9,9 +9,12 @@ constexpr int INTERIOR_CELLS = 120;
 constexpr int PML_CELLS = 10;
 constexpr double WAVELENGTH_CELLS = 20.0;
 constexpr double PI = 3.14159265358979323846;
+// A checkpoint of the default grid is ~90 MB; 8 of them give ~256 steps of step-back history.
+constexpr int CHECKPOINT_INTERVAL = 32;
+constexpr int CHECKPOINT_COUNT = 8;
 }  // namespace
 
-FdtdSim::FdtdSim() {
+FdtdSim::FdtdSim() : history_(CHECKPOINT_INTERVAL, CHECKPOINT_COUNT) {
     fdtd::Config cfg;
     for (int a = 0; a < 3; ++a) cfg.cells[a] = INTERIOR_CELLS;
     cfg.pml_cells = PML_CELLS;
@@ -22,13 +25,24 @@ FdtdSim::FdtdSim() {
     for (int a = 0; a < 3; ++a) d.node[a] = sim_->offset(a) + INTERIOR_CELLS / 2;
     d.omega = 2.0 * PI / WAVELENGTH_CELLS;
     d.ramp_time = 2.0 * WAVELENGTH_CELLS;  // two periods (c = 1)
+    history_.record(*sim_);
 }
 
-void FdtdSim::reset() { sim_->reset(); }
+void FdtdSim::reset() {
+    sim_->reset();
+    history_.clear();
+    history_.record(*sim_);
+}
 
 void FdtdSim::step(int64_t count) {
-    for (int64_t n = 0; n < count; ++n) sim_->step();
+    for (int64_t n = 0; n < count; ++n) {
+        sim_->step();
+        history_.record(*sim_);
+    }
 }
+
+bool FdtdSim::step_back() { return history_.step_back(*sim_); }
+int64_t FdtdSim::get_oldest_step() const { return history_.oldest_step(); }
 
 int64_t FdtdSim::get_step_count() const { return sim_->step_count(); }
 double FdtdSim::get_time() const { return sim_->time(); }
@@ -48,6 +62,8 @@ PackedFloat32Array FdtdSim::sample_lattice(int64_t stride) const {
 void FdtdSim::_bind_methods() {
     ClassDB::bind_method(D_METHOD("reset"), &FdtdSim::reset);
     ClassDB::bind_method(D_METHOD("step", "count"), &FdtdSim::step);
+    ClassDB::bind_method(D_METHOD("step_back"), &FdtdSim::step_back);
+    ClassDB::bind_method(D_METHOD("get_oldest_step"), &FdtdSim::get_oldest_step);
     ClassDB::bind_method(D_METHOD("get_step_count"), &FdtdSim::get_step_count);
     ClassDB::bind_method(D_METHOD("get_time"), &FdtdSim::get_time);
     ClassDB::bind_method(D_METHOD("get_dt"), &FdtdSim::get_dt);
